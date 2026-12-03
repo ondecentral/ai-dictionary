@@ -1423,4 +1423,549 @@ for (;;) {
       "In supervised learning each input x comes with a label y (the ground truth); the model predicts ŷ and the loss measures the gap. Labels usually come from human annotators, so they can be noisy.",
     related: ["loss-function", "one-hot"],
   },
+
+  // ── Evals & agent verification ───────────────────────────────────────────
+  // Vocabulary from Lauren Tan's work on making coding agents trustworthy:
+  // pstack (github.com/cursor/plugins, harness/pstack) and her Aug 2026 talk
+  // "How Cursor Turned AI Agents Into Better Engineers". General eval terms
+  // (grader, pass@k, capability vs regression evals) are included so the
+  // pstack-specific ones read without gaps.
+  {
+    id: "evals",
+    term: "Evals",
+    aliases: ["eval", "evaluation", "evaluations", "LLM evaluation", "eval suite", "AI evals"],
+    tags: ["evaluation", "llm"],
+    short: "Tests that measure how well a model, prompt, agent or skill does a task: unit tests for behavior that isn't deterministic.",
+    definition:
+      "An eval runs the system on a set of inputs (cases), grades each output, and reports a score. Unlike a unit test, the output varies from run to run and \"correct\" is often a judgment call, so evals grade against a rubric and look at averages over many cases instead of a single pass/fail. A benchmark is a public, fixed eval used to compare models; your own evals measure your application on your tasks. Lauren Tan treats evals as the unit tests for agent skills: any change to a skill or prompt affects every future run, so you eval the change before you keep it.",
+    formula: "score = (1/N) Σᵢ grade(outputᵢ, expectedᵢ)",
+    where: [
+      ["score", "the eval's headline number, e.g. 0.82 = 82% of cases passed"],
+      ["N", "number of eval cases"],
+      ["grade", "the grader: code, a model judge or a person, returning 0–1 for one case"],
+      ["outputᵢ", "what the system produced for case i"],
+      ["expectedᵢ", "the reference answer or rubric for case i"],
+    ],
+    js: `async function runEval(cases, system, grade) {
+  const scores = [];
+  for (const c of cases) scores.push(await grade(await system(c.input), c));
+  return scores.reduce((a, b) => a + b, 0) / scores.length;
+}`,
+    related: ["grader", "rubric", "llm-as-a-judge", "capability-eval", "regression-eval", "benchmark", "eval-playbook"],
+  },
+  {
+    id: "grader",
+    term: "Grader",
+    aliases: ["graders", "scorer", "autorater", "grading function"],
+    tags: ["evaluation"],
+    short: "The part of an eval that scores one output: a code check, a model judge, or a human.",
+    definition:
+      "Three kinds. Code-based graders are exact and cheap (does the JSON parse, do the tests pass, does the answer equal 42). Model-based graders (LLM-as-a-judge) handle open-ended output by scoring it against a rubric. Human graders are the most expensive and the reference the other two are calibrated against. Prefer the cheapest grader that measures what you actually care about.",
+    js: `const codeGrader = out => (JSON.parse(out).total === 42 ? 1 : 0);
+const modelGrader = out => judge({ output: out, rubric });   // returns 0–1
+const humanGrader = out => reviewQueue.push(out);             // scored later`,
+    related: ["evals", "llm-as-a-judge", "human-evaluation", "rubric"],
+  },
+  {
+    id: "rubric",
+    term: "Rubric",
+    aliases: ["rubrics", "grading rubric", "scoring rubric", "eval criteria"],
+    tags: ["evaluation"],
+    short: "A short list of concrete criteria a grader scores an output against.",
+    definition:
+      "\"Is it good?\" can't be graded consistently; \"does it handle the empty list\", \"is the public API unchanged\", \"is the diff under 200 lines\" can. In pstack's Eval playbook and Arena skill the rubric has 3–6 concrete, gradeable criteria and is given to the judge only. Candidates never see it, because an agent that sees the rubric optimizes for the rubric instead of the task. If the judge and a human disagree, suspect the rubric first.",
+    js: `const rubric = [
+  "handles an empty input without throwing",
+  "keeps the existing text output byte-identical",
+  "adds a test that fails before the change and passes after",
+];`,
+    related: ["evals", "llm-as-a-judge", "blind-evaluation", "arena"],
+  },
+  {
+    id: "llm-as-a-judge",
+    term: "LLM-as-a-Judge",
+    aliases: ["model-graded eval", "cross-judge", "blinded judge", "judge model"],
+    tags: ["evaluation", "llm"],
+    short: "Using a language model to grade or compare other models' outputs against a rubric.",
+    definition:
+      "Scales grading to thousands of open-ended outputs, but the judge has biases of its own: it tends to prefer its own model family, longer answers, and whichever answer comes first. pstack's countermeasures: the judge comes from a different model family than the candidates (a cross-judge), sees outputs only under neutral labels (never model names), scores every candidate on one scale in a single pass, and a human still reads every output and compares with the verdict.",
+    js: `const verdict = await judgeModel({
+  rubric,
+  outputs: candidates.map((c, i) => ({ label: \`candidate-\${i + 1}\`, text: c.output })),
+});`,
+    related: ["grader", "rubric", "blind-evaluation", "arena", "human-evaluation"],
+  },
+  {
+    id: "blind-evaluation",
+    term: "Blind Evaluation",
+    aliases: ["blinding", "blinded eval", "blind eval", "sanitized environment"],
+    tags: ["evaluation", "ai-agents"],
+    short: "Running an eval so neither the agent under test nor the judge can tell what is being measured or whose output is whose.",
+    definition:
+      "Borrowed from blinded experiments in medicine. In pstack's Eval playbook the candidate gets an organic prompt a real user might type, in a working directory with ordinary project names, and never sees the words eval, test, judge, rubric, benchmark, candidate or arena. It is not told other candidates exist. The judge knows it is judging but sees outputs only by neutral label. The goal is to measure how the agent behaves on real work, not how it behaves when it knows it is being tested.",
+    js: `// Leaky:     /tmp/eval-run/candidate-2/  "Implement X. You will be graded on Y."
+// Blinded:   ~/code/invoice-app/          "add CSV export to the invoices page"`,
+    related: ["observer-effect", "eval-playbook", "llm-as-a-judge", "rubric"],
+  },
+  {
+    id: "observer-effect",
+    term: "Observer Effect",
+    aliases: ["evaluation awareness", "eval awareness", "test awareness"],
+    tags: ["evaluation", "ai-safety"],
+    short: "An agent that knows it is being evaluated behaves differently than it would on real work.",
+    definition:
+      "The failure mode pstack's Eval playbook is built around. Cues like a folder named eval/ or a prompt that mentions grading make a model more careful, or careful in different ways, so the score stops predicting real-world behavior. The fix is blinding: make the task look organic and keep every eval-shaped word out of what the agent sees. The same concern appears in AI-safety work, where a model that recognizes a test may pass it without having the property being tested.",
+    related: ["blind-evaluation", "eval-playbook", "goodharts-law"],
+  },
+  {
+    id: "chain-following",
+    term: "Chain-Following",
+    aliases: ["grade from transcripts", "transcript grading", "self-report bias"],
+    tags: ["evaluation", "ai-agents"],
+    short: "Whether an agent actually used the skills, files and steps it was meant to, graded from its transcript, not its own account.",
+    definition:
+      "Agents will confidently report that they \"applied the testing principle\" or \"read the style guide\". pstack's rule: verify the chain from transcripts, not self-report. Look at which files the agent really opened and at the shape of the code it wrote. Don't ask the candidate to list what it applied either, because that cue changes its behavior (see Observer Effect).",
+    js: `const opened = transcript.filter(e => e.tool === "read").map(e => e.path);
+const followed = opened.includes("skills/testing/SKILL.md");  // evidence, not a claim`,
+    related: ["blind-evaluation", "observer-effect", "prove-it-works"],
+  },
+  {
+    id: "capability-eval",
+    term: "Capability Eval",
+    aliases: ["capability evals", "capability evaluation"],
+    tags: ["evaluation"],
+    short: "An eval of something the system can't reliably do yet; scores start low and are expected to rise.",
+    definition:
+      "The hill you are climbing. A capability eval tells you whether a new prompt, skill or model moved the needle on a hard task. Once a capability passes reliably, its cases graduate into the regression suite so the gain can't silently disappear.",
+    related: ["regression-eval", "evals", "hillclimbing"],
+  },
+  {
+    id: "regression-eval",
+    term: "Regression Eval",
+    aliases: ["regression evals", "regression gate", "regression suite", "non-regression test"],
+    tags: ["evaluation"],
+    short: "An eval of behavior that already works; it should stay near 100%, and any drop blocks the change.",
+    definition:
+      "The guardrail. In pstack's Hillclimb playbook the regression gate is the set of tests that must stay green: an attempt counts as a win only if the target metric improves past noise and the gate is still green, otherwise the change is reverted in full. Same idea as CI for normal code, applied to prompts, skills and models.",
+    js: `const accept = after.metric - before.metric > noise && (await regressionGate()).allPassed;
+if (!accept) await git("checkout", "--", ...changedFiles);   // revert in full`,
+    related: ["capability-eval", "hillclimbing", "evals"],
+  },
+  {
+    id: "pass-at-k",
+    term: "pass@k",
+    aliases: ["pass at k", "pass@1", "pass@10"],
+    tags: ["evaluation", "llm"],
+    short: "Probability that at least one of k sampled attempts passes; pass@1 is the single-try success rate.",
+    definition:
+      "From the Codex paper (Chen et al., 2021) for code generation graded by unit tests. Generate n ≥ k samples per problem, count the c that pass, and use the unbiased estimator below rather than literally drawing k. pass@1 matters when a user gets one answer; pass@k matters when something (tests, a verifier, a human) can pick the best of k.",
+    formula: "pass@k = 1 − C(n − c, k) / C(n, k)",
+    where: [
+      ["pass@k", "chance that at least one of k attempts passes"],
+      ["n", "samples generated for the problem"],
+      ["c", "how many of those n passed"],
+      ["k", "attempts you are allowed"],
+      ["C", "C(a, b) = binomial coefficient, number of ways to choose b items from a"],
+    ],
+    js: `function passAtK(n, c, k) {
+  if (n - c < k) return 1;
+  let failAll = 1;                         // C(n−c, k) / C(n, k) as a running product
+  for (let i = n - c + 1; i <= n; i++) failAll *= 1 - k / i;
+  return 1 - failAll;
+}`,
+    related: ["evals", "capability-eval"],
+  },
+  {
+    id: "human-evaluation",
+    term: "Human Evaluation",
+    aliases: ["human eval", "human evals", "human-in-the-loop evaluation", "expert review"],
+    tags: ["evaluation"],
+    short: "People, ideally domain experts or real users, grade the system's outputs.",
+    definition:
+      "The ground truth that automated graders are calibrated against. For a sales agent, that means real salespeople listening to its calls and scoring them; they notice tone, timing and missed buying signals a rubric won't capture. It's slow and costly, so use it to write and check rubrics and judges, then let the automated graders run at scale. pstack's version is \"read every output yourself\" before you accept a judge's verdict.",
+    related: ["grader", "llm-as-a-judge", "rubric", "a-b-testing", "subcommunication"],
+  },
+  {
+    id: "eval-playbook",
+    term: "Eval Playbook",
+    aliases: ["pstack eval playbook", "eval the change"],
+    tags: ["evaluation", "ai-agents"],
+    short: "pstack's recipe for testing a skill or prompt change: frame, sanitize, prompt organically, fan out, judge blind, verify, synthesize.",
+    definition:
+      "Steps, from pstack's playbooks/eval.md: (1) Frame: name the variant under test, define success, write a 3–6 item rubric for the judge only. (2) Set up a sanitized working directory per candidate. (3) Write one organic prompt. (4) Run N candidates in parallel, on different models. (5) Spawn one blinded judge from a different model family. (6) Grade chain-following from transcripts, not self-report. (7) Read every output yourself, compare with the judge, and recommend whether to promote the variant. Asking for the eval up front stops a fix written from one bad session from overfitting to that session.",
+    js: `const variants = { base: "skills/review@main", next: "skills/review@branch" };
+const outputs = await Promise.all(models.map(m => runBlind(m, organicPrompt, variants)));
+const verdict = await crossJudge(outputs, rubric);   // then read every output yourself`,
+    related: ["evals", "blind-evaluation", "arena", "rubric", "chain-following", "agent-skill"],
+  },
+  {
+    id: "arena",
+    term: "Arena",
+    aliases: ["agent arena", "best-of-n with grafting"],
+    tags: ["ai-agents", "evaluation"],
+    short: "Run N agents on the same task in parallel, judge them on a rubric, pick the best as a base, then graft in the best parts of the rest.",
+    definition:
+      "A pstack skill for work where a single attempt would lock in the wrong shape. Phases: Frame (task plus a private rubric), Fan out (each candidate in its own worktree), Cross-judge (a model from another vendor scores each candidate), Pick a base (read all of them, score criterion by criterion), Graft (port one or two strong ideas from the losers by hand, so the result is coherent), Verify. If candidates converge, that's strong agreement; if they wildly diverge, the task was under-specified, so reframe instead of averaging.",
+    related: ["llm-as-a-judge", "rubric", "eval-playbook", "subagent"],
+  },
+  {
+    id: "verification-skill",
+    term: "Verification Skill",
+    aliases: ["verify skill", "control skill", "verify-app skill"],
+    tags: ["ai-agents", "evaluation"],
+    short: "A project-local script plus instructions that let any agent launch your app, drive it like a user, and capture proof.",
+    definition:
+      "Verification is usually the step that waits on a human; this makes the agent able to do it. pstack's /create-verification-skill generates one by reading the repo, with five sections: Launch (start it and know when it's ready), Doctor (one read-only check that the instance is worth driving), Drive (real selectors and commands from this repo), Evidence (screenshots, transcripts, DB rows, written to a known place), Cleanup (kill only what you started, never the evidence). It is proven end to end once before it is handed over, committed as shared infrastructure, and kept current by a daily /maintain-verification-skill.",
+    js: `await verify.launch();                     // e.g. npm run dev, wait for "ready"
+await verify.doctor();                     // right build? port ours? logged in?
+await verify.drive("bulk-archive");        // click through like a user
+await verify.evidence("bulk-archive.png"); // proof survives cleanup
+await verify.cleanup();`,
+    related: ["verification-feature-map", "prove-it-works", "finish-condition", "agent-skill"],
+  },
+  {
+    id: "verification-feature-map",
+    term: "Verification Feature Map",
+    aliases: ["feature map (verification)", "pstack feature map"],
+    tags: ["ai-agents", "evaluation"],
+    short: "One file per app feature saying how a user reaches it, how an agent drives it, and what observable result proves it works.",
+    definition:
+      "Part of a verification skill. Each file has four sections: Sub-features; How to get to it (user point of view); Driving it with the harness; Gotchas. It lets a swarm of verifier agents split a full check by feature, and it means \"I verified it\" has to cover every entry point the map lists, not just the convenient one. Not to be confused with a CNN feature map (the output of a convolution filter).",
+    related: ["verification-skill", "feature-map"],
+  },
+  {
+    id: "prove-it-works",
+    term: "Prove It Works",
+    aliases: ["evidence over claims", "it compiles is not evidence"],
+    tags: ["ai-agents", "evaluation"],
+    short: "A pstack principle: verify the real artifact, not a proxy. A passing build is not evidence the feature works.",
+    definition:
+      "Match the check to the change: a CLI change runs the real command; a UI change walks the flow in the running app; a parser replays a saved input; a perf change compares before/after profiles; a storage change reads the value back. Ask for proof you can inspect yourself (a failing-then-passing test, a video, a trace), and treat a confident reply with no evidence as a warning sign. If a check couldn't run, the honest answer is \"inconclusive\".",
+    related: ["verification-skill", "finish-condition", "benchmark-checklist", "chain-following"],
+  },
+  {
+    id: "finish-condition",
+    term: "Finish Condition",
+    aliases: ["definition of done", "stop predicate", "done criteria", "acceptance check"],
+    tags: ["ai-agents", "evaluation"],
+    short: "Checks, stated in the first prompt, that the agent can run to prove it's done.",
+    definition:
+      "Gives the agent \"three checks it can run, not a mood to satisfy\" (pstack guide). Example: \"add JSON output; the text output stays byte-identical, the JSON parses, both run against the sample project; show me the evidence.\" For a long improvement loop the stop predicate pairs a target with a minimum number of attempts, so one lucky early win can't end the run.",
+    js: `const done = async () =>
+  (await run("cli --format text")) === golden &&
+  isJson(await run("cli --format json"));`,
+    related: ["prove-it-works", "hillclimbing", "verification-skill"],
+  },
+  {
+    id: "hillclimbing",
+    term: "Hillclimbing",
+    aliases: ["hillclimb", "hill climbing", "hill-climbing", "eval hillclimbing"],
+    tags: ["evaluation", "optimization"],
+    short: "Improving one measured number step by step: one change, one measurement, keep or revert.",
+    definition:
+      "The general idea is greedy local search: try a small step and keep it only if it goes uphill. pstack's Hillclimb playbook applies it to engineering metrics and evals: freeze a measurement harness and prove it can tell good from bad, record a baseline, then loop one hypothesis at a time. Keep a change only if the metric moves past noise and the regression gate stays green; revert everything else. Log every attempt in a decision log, and push past the first plateau before concluding.",
+    js: `for (const idea of hypotheses) {
+  apply(idea);
+  const after = median(await measureN(5));
+  if (after > best + noise && (await gateGreen())) { best = after; commit(idea); }
+  else revert(idea);
+  log({ idea, after, kept: after === best });
+}`,
+    related: ["regression-eval", "capability-eval", "decision-log", "benchmark-checklist", "finish-condition"],
+  },
+  {
+    id: "decision-log",
+    term: "Decision Log",
+    aliases: ["decisions.tsv", "decision.tsv", "show-me-your-work", "audit log"],
+    tags: ["ai-agents"],
+    short: "A row-per-step file an unattended agent writes: what it tried, why, the evidence, and the result.",
+    definition:
+      "What makes an overnight or long autonomous run reviewable. pstack writes a TSV with time, phase, decision, reason, evidence pointer and result (for Hillclimb: hypothesis, before, after, delta, tests, kept or reverted). You audit it in the morning instead of replaying the run.",
+    js: `fs.appendFileSync("decisions.tsv",
+  [new Date().toISOString(), phase, decision, reason, evidencePath, result].join("\\t") + "\\n");`,
+    related: ["hillclimbing", "agent-trust-curve", "prove-it-works"],
+  },
+  {
+    id: "benchmark-checklist",
+    term: "Benchmark Checklist",
+    aliases: ["explain the number", "benchmark vetting"],
+    tags: ["evaluation", "performance"],
+    short: "Seven questions to answer from real runs before you trust or report a measured speedup.",
+    definition:
+      "From pstack: (1) What limits the number, and why isn't it double? (2) Did every side run tuned the way production runs? (3) Does the result break a physical limit (disk, network, cores)? (4) Did anything error or return wrong output? (5) Does it reproduce over alternating runs (A, B, A, B…) with a median and range? (6) Does it matter end to end, on the path a user waits on? (7) Did the work actually happen inside the timed region? The verdict is faster, slower, no measurable difference, or inconclusive.",
+    js: `// Alternate A/B so warm-up and caches favor neither side; report median + range.
+const a = [], b = [];
+for (let i = 0; i < 5; i++) { a.push(await time(runA)); b.push(await time(runB)); }`,
+    related: ["hillclimbing", "prove-it-works", "benchmark"],
+  },
+  {
+    id: "agent-trust-curve",
+    term: "Agent Trust Curve",
+    aliases: ["trust curve", "earn the trust before the loop"],
+    tags: ["ai-agents"],
+    short: "How much autonomy you give a coding agent, earned step by step: from reviewing every line to letting verified PRs auto-merge.",
+    definition:
+      "From Lauren Tan's Aug 2026 talk (\"The Agent Trust Curve: Moving from Micromanagement to Auto-Merging PRs\"). The stages here summarize the talk outline and the pstack guide; they are not an official list. You move up the curve as the agent proves it can check its own work: first you review every diff; then you review its evidence (videos, traces, test runs) instead of the code; then you let it run unattended loops with a decision log; finally independently verified PRs land on their own. The pstack guide puts it as \"earn the trust before the loop\": a loop you don't trust just produces unchecked work faster.",
+    related: ["verification-skill", "prove-it-works", "decision-log", "agent"],
+  },
+  {
+    id: "agent-skill",
+    term: "Agent Skill",
+    aliases: ["skill", "skills", "agent skills", "SKILL.md", "playbook"],
+    tags: ["ai-agents"],
+    short: "A reusable, named instruction file (often SKILL.md) an agent loads on demand to do one kind of task the same way every time.",
+    definition:
+      "Agents are like talented but forgetful new hires (Lauren Tan): they repeat mistakes unless the lesson is written down somewhere they will read. A skill is that written-down lesson: a playbook, a checklist, or a script plus when to use it. Because a skill edit changes every future session, test it with an eval before keeping it, and ship skill changes in their own PR.",
+    js: `// .claude/skills/verify-app/SKILL.md
+// ---
+// name: verify-app
+// description: Launch the app, drive a feature, capture evidence.
+// ---`,
+    related: ["pstack", "eval-playbook", "verification-skill", "prompt"],
+  },
+  {
+    id: "pstack",
+    term: "pstack",
+    aliases: ["poteto mode", "poteto-mode"],
+    tags: ["ai-agents"],
+    short: "Lauren Tan's open-source set of agent skills, playbooks and principles for Cursor (also ported to Claude Code).",
+    definition:
+      "Open-sourced from the skills framework used inside Cursor (github.com/cursor/plugins, harness/pstack). /poteto-mode routes a request to a playbook (bug fix, feature, perf issue, hillclimb, eval…), delegates work to subagents by role, and demands evidence before it reports success. It also ships named principles you can steer with mid-task (\"prove it works\", \"subtract before you add\", \"separate before serializing shared state\").",
+    related: ["agent-skill", "eval-playbook", "arena", "verification-skill", "prove-it-works"],
+  },
+  {
+    id: "subagent",
+    term: "Subagent",
+    aliases: ["subagents", "sub-agent", "sub-agents", "agent swarm", "verification swarm"],
+    tags: ["ai-agents"],
+    short: "A separate agent the main agent starts for one task; it has its own context and returns only a summary.",
+    definition:
+      "Lets one coordinator fan work out in parallel (several candidates in an arena, one verifier per feature) without filling its own context window with file dumps. The usual guardrail for parallel agents is isolation: give each its own worktree or directory, so they can't overwrite each other's changes. Also keep the judge separate: the agent that verifies a change should never be the one that wrote it.",
+    js: `const results = await Promise.all(
+  features.map(f => spawnAgent({ task: \`verify \${f}\`, cwd: worktreeFor(f) })));`,
+    related: ["multi-agent-system", "orchestrator", "arena", "agent"],
+  },
+  {
+    id: "formal-verification",
+    term: "Formal Verification",
+    aliases: ["model checking", "model checker", "TLA+"],
+    tags: ["evaluation"],
+    short: "Proving a property holds for every possible execution, not just the cases your tests happen to run.",
+    definition:
+      "Tests check the paths you drive. Some bugs live on paths nobody drives: two retries overlapping, a lock expiring mid-write. A model checker such as TLA+ explores every ordering of events in a small model of the design and returns a counterexample if one breaks the property (\"a job never runs twice at once\"). pstack's rule: show the check failing on a deliberately broken variant first, because a check you've never seen fail proves nothing.",
+    related: ["prove-it-works", "verification-skill"],
+  },
+  {
+    id: "goodharts-law",
+    term: "Goodhart's Law",
+    aliases: ["goodhart", "teaching to the test"],
+    tags: ["evaluation", "ai-safety"],
+    short: "When a measure becomes a target, it stops being a good measure.",
+    definition:
+      "Optimize hard against an eval and you eventually improve the eval, not the skill: the model learns the grader's quirks, the benchmark leaks into training, the agent writes code shaped to pass the rubric. Defenses: hidden rubrics, blinded candidates, held-out cases, several graders, and a human reading outputs.",
+    related: ["observer-effect", "reward-hacking", "benchmark-contamination", "rubric"],
+  },
+  {
+    id: "subcommunication",
+    term: "Subcommunication",
+    aliases: ["sub-communication", "paralinguistic cues", "paralinguistics", "nonverbal cues", "prosody", "tonality", "body language"],
+    tags: ["ai-agents"],
+    short: "Everything said besides the words: tone, pace, pauses, facial expression, posture.",
+    definition:
+      "A transcript drops it. \"Sure, sounds great\" can mean yes or a polite no depending on the tone and the pause before it. An agent that only sees text (e.g. a speech-to-text sales agent) misses these signals; capturing them needs multimodal input (audio prosody features, video) or human evaluators who can hear them. Prosody is the audio part (pitch, rhythm, stress); body language is the visual part.",
+    related: ["multimodal-model", "human-evaluation"],
+  },
+
+  // ── V-JEPA: learning from video by predicting representations ────────────
+  // The pieces of "minimize ‖P_φ(Δ_y, E_θ(x)) − sg(E_θ̄(y))‖₁" from the V-JEPA
+  // paper (Bardes et al., 2024, "Revisiting Feature Prediction for Learning
+  // Visual Representations from Video").
+  {
+    id: "joint-embedding-predictive-architecture",
+    term: "Joint Embedding Predictive Architecture",
+    aliases: [],
+    tags: ["architecture", "representation"],
+    short: "Learn by predicting the representation of a hidden part of the input from the visible part, instead of predicting raw pixels or words.",
+    definition:
+      "Proposed by Yann LeCun (2022). An encoder turns the visible part (context x) into an embedding; a predictor guesses the embedding of the hidden part (target y); the loss is the distance between the guess and the target's actual embedding. Predicting in embedding space lets the model ignore unpredictable detail (exact leaf textures, sensor noise) and spend capacity on what matters (what the object is, where it's moving). The risk is collapse: if every input maps to the same vector, the prediction is trivially perfect. JEPAs avoid that with a stop-gradient plus an EMA target encoder. I-JEPA applies it to images, V-JEPA to video.",
+    js: `const ctx = encoder(visiblePatches);              // E_θ(x)
+const guess = predictor(maskTokens, ctx);         // P_φ(Δ_y, E_θ(x))
+const target = stopGrad(emaEncoder(hiddenPatches)); // sg(E_θ̄(y))
+const loss = l1(guess, target);`,
+    related: ["v-jepa", "context-encoder", "target-encoder", "predictor", "representation-collapse", "self-supervised-learning"],
+  },
+  {
+    id: "v-jepa",
+    term: "V-JEPA",
+    aliases: ["video JEPA", "V-JEPA 2", "I-JEPA", "image JEPA"],
+    tags: ["architecture", "representation", "vision"],
+    short: "A JEPA for video: hide chunks of a clip, then predict the hidden chunks' representations from the visible ones.",
+    definition:
+      "Meta's self-supervised video model (Bardes et al., 2024; V-JEPA 2 in 2025). A clip is cut into tubelets (small space-time patches). A large share of them is masked out. The context encoder E_θ reads the visible tubelets; the predictor P_φ, given mask tokens Δ_y that mark where the hidden tubelets are, predicts their representations. The target encoder, a slow EMA copy of E_θ with weights θ̄, encodes the hidden tubelets, and its output is wrapped in a stop-gradient. Training minimizes the L1 distance between prediction and target over θ, φ and Δ_y. In plain terms: \"look at part of a video and describe, in your own internal language, what the missing part contains\". No labels are needed. I-JEPA is the same recipe for still images.",
+    formula: "minimize_{θ, φ, Δ_y} ‖P_φ(Δ_y, E_θ(x)) − sg(E_θ̄(y))‖₁",
+    where: [
+      ["minimize_{θ, φ, Δ_y}", "training adjusts θ, φ and Δ_y (the things in the subscript) to make the rest as small as possible"],
+      ["θ", "weights of the encoder (learned by gradient descent)"],
+      ["φ", "weights of the predictor (learned by gradient descent)"],
+      ["Δ_y", "learnable mask tokens: placeholders telling the predictor which positions were hidden; also learned"],
+      ["x", "the visible (context) part of the clip"],
+      ["y", "the hidden (target) part of the clip"],
+      ["E_θ", "context encoder: turns video patches into representation vectors; E_θ(·) means \"E applied to whatever goes in the parentheses\""],
+      ["P_φ", "predictor: from the context representations and the mask tokens, guesses the hidden part's representations"],
+      ["E_θ̄", "target encoder: the same network with weights θ̄, an exponential moving average of θ"],
+      ["θ̄", "EMA of the encoder weights θ; never trained directly, only updated as θ̄ ← τ·θ̄ + (1 − τ)·θ"],
+      ["sg", "stop-gradient: use this value as a fixed target; no gradient flows back into the target encoder through it"],
+      ["‖P_φ(Δ_y, E_θ(x)) − sg(E_θ̄(y))‖₁", "L1 distance: sum of absolute differences between predicted and actual representations"],
+    ],
+    js: `function vjepaStep(clip) {
+  const { x, y, positions } = maskTubelets(clip, 0.9);       // hide ~90%
+  const pred = P(maskTokens(positions), E(x, theta), phi);
+  const target = stopGrad(E(y, thetaBar));                   // fixed target
+  const loss = l1(pred, target);
+  update([theta, phi, maskTokenParams], grad(loss));         // θ, φ, Δ_y learn
+  thetaBar = ema(thetaBar, theta, 0.998);                    // θ̄ trails θ
+}`,
+    related: ["joint-embedding-predictive-architecture", "context-encoder", "target-encoder", "predictor", "mask-token", "stop-gradient", "exponential-moving-average", "l1-loss", "tubelet", "representation-collapse"],
+  },
+  {
+    id: "meta-architecture",
+    term: "Meta-Architecture",
+    aliases: ["meta architecture", "task meta-architecture"],
+    tags: ["architecture"],
+    short: "The template a method uses (which boxes exist and how they connect) independent of the specific network inside each box.",
+    definition:
+      "When V-JEPA says \"the task meta-architecture consists of an encoder and a predictor\", it means the recipe works with any encoder and predictor network; in practice both are vision transformers. Like an interface in code: the paper fixes the shape, not the implementation.",
+    related: ["v-jepa", "encoder", "predictor"],
+  },
+  {
+    id: "context-encoder",
+    term: "Context Encoder",
+    aliases: ["x-encoder", "online encoder", "student encoder"],
+    tags: ["architecture", "representation"],
+    short: "In a JEPA, the encoder E_θ that reads the visible part of the input and is trained by gradient descent.",
+    definition:
+      "Its output feeds the predictor. Of the two encoders it is the one that learns directly: gradients from the loss flow into its weights θ. After training it is the useful artifact. You throw away the predictor and use E_θ's representations for downstream tasks (action recognition, robot planning, and so on).",
+    related: ["target-encoder", "v-jepa", "encoder", "predictor"],
+  },
+  {
+    id: "target-encoder",
+    term: "Target Encoder",
+    aliases: ["momentum encoder", "EMA encoder", "teacher encoder", "y-encoder"],
+    tags: ["architecture", "representation", "training"],
+    short: "A slow-moving copy of the encoder (weights θ̄, an EMA of θ) that produces the targets; it gets no gradients.",
+    definition:
+      "Same architecture as the context encoder, but its weights θ̄ trail θ via an exponential moving average and its output passes through a stop-gradient. Because the targets change slowly and can't be pulled toward the predictions, the easy cheat (map everything to one constant vector) stops being a stable solution. Used in BYOL, DINO, I-JEPA and V-JEPA.",
+    js: `// After each optimizer step on θ:
+thetaBar = thetaBar.map((w, i) => tau * w + (1 - tau) * theta[i]);  // tau ≈ 0.998`,
+    related: ["exponential-moving-average", "stop-gradient", "context-encoder", "representation-collapse"],
+  },
+  {
+    id: "exponential-moving-average",
+    term: "Exponential Moving Average",
+    aliases: ["EMA", "moving average of weights", "EMA weights", "Polyak averaging"],
+    tags: ["training"],
+    short: "A running average that mostly keeps its old value and mixes in a little of the new one each step.",
+    definition:
+      "With τ = 0.99 the average moves 1% toward the new value each step, so it smooths noise and lags behind. In JEPA, BYOL and DINO the EMA is of the encoder's weights: θ̄ follows θ slowly to make a stable target network. EMA of weights is also used to get a smoother final model in diffusion and LLM training. The bar over θ̄ means \"averaged version of θ\".",
+    formula: "θ̄ ← τ·θ̄ + (1 − τ)·θ",
+    where: [
+      ["θ̄", "the averaged weights (target encoder)"],
+      ["θ", "the current trained weights (context encoder)"],
+      ["τ", "decay / momentum, close to 1 (e.g. 0.996–0.9999): how much of the old average to keep"],
+    ],
+    js: `const ema = (avg, value, tau) => tau * avg + (1 - tau) * value;
+let thetaBar = theta.slice();
+thetaBar = thetaBar.map((w, i) => ema(w, theta[i], 0.998));`,
+    related: ["target-encoder", "momentum", "v-jepa"],
+  },
+  {
+    id: "stop-gradient",
+    term: "Stop-Gradient",
+    aliases: ["sg", "stopgrad", "stop gradient", "detach"],
+    tags: ["training"],
+    short: "Use a value in the forward pass but block gradients from flowing back through it, so it's treated as a constant.",
+    definition:
+      "sg(x) returns x unchanged, but during backpropagation it acts like a constant, so whatever produced x is not updated by this loss. In JEPA the target sg(E_θ̄(y)) is fixed: the loss can only move the prediction toward the target, never the target toward the prediction. Without it, both sides could meet at a trivial constant (representation collapse). PyTorch: tensor.detach(); JAX: jax.lax.stop_gradient.",
+    formula: "sg(x) = x,   ∂sg(x)/∂x = 0",
+    where: [
+      ["sg", "stop-gradient operator"],
+      ["x", "any value, e.g. the target encoder's output"],
+    ],
+    js: `// Forward: identity. Backward: blocks the gradient.
+const target = stopGrad(targetEncoder(y));   // torch: .detach()
+const loss = l1(predict(x), target);         // only the predictor side learns`,
+    related: ["target-encoder", "representation-collapse", "backpropagation", "v-jepa"],
+  },
+  {
+    id: "mask-token",
+    term: "Mask Token",
+    aliases: ["mask tokens", "learnable mask token", "learnable mask tokens"],
+    tags: ["training", "representation"],
+    short: "A learned placeholder vector put where content was hidden, telling the model \"predict what goes here\".",
+    definition:
+      "In BERT it is the [MASK] word. In V-JEPA it is Δ_y: a learnable vector, with the hidden patch's position added, given to the predictor for each dropped patch, so the predictor knows which locations to fill in. \"Learnable\" means its values are parameters updated by gradient descent like any weight, not fixed by hand.",
+    js: `const maskToken = randn(dModel);               // a learned parameter
+const queries = hiddenPositions.map(p => add(maskToken, posEmbed[p]));`,
+    related: ["v-jepa", "masked-language-modeling", "predictor"],
+  },
+  {
+    id: "tubelet",
+    term: "Tubelet",
+    aliases: ["tubelets", "video patch", "video patches"],
+    tags: ["vision"],
+    short: "A small 3D block of video (e.g. 16×16 pixels × 2 frames) used as one token by a video transformer.",
+    definition:
+      "Images are cut into square patches; videos into tubelets, patches that also extend through time. V-JEPA masks large contiguous groups of tubelets across all frames, so the model can't cheat by copying the same spot from a neighboring frame.",
+    js: `// video: [T][H][W][C] -> tokens of size 2 frames × 16 × 16 pixels
+const tubelet = (t, i, j) => video.slice(t, t + 2).map(f => crop(f, i * 16, j * 16, 16, 16));`,
+    related: ["spacetime-patch", "image-patch", "v-jepa", "mask-token"],
+  },
+  {
+    id: "feature-prediction",
+    term: "Feature Prediction",
+    aliases: ["latent prediction", "representation prediction", "predicting in representation space"],
+    tags: ["representation", "training"],
+    short: "Training a model to predict the representation of missing data instead of the raw data itself.",
+    definition:
+      "The alternative is reconstruction: predict every missing pixel (as in masked autoencoders). Pixels contain lots of unpredictable detail, so a reconstruction model spends effort on noise. Predicting features (embeddings) lets the model capture what is predictable, such as objects and motion. The V-JEPA paper's title, \"Revisiting Feature Prediction for Learning Visual Representations from Video\", refers to this choice.",
+    related: ["v-jepa", "joint-embedding-predictive-architecture", "latent-space", "self-supervised-learning"],
+  },
+  {
+    id: "l1-loss",
+    term: "L1 Loss",
+    aliases: ["L1 distance", "absolute error loss", "L1 objective"],
+    tags: ["loss"],
+    short: "Sum (or mean) of absolute differences between prediction and target; the ‖·‖₁ in a loss.",
+    definition:
+      "‖a − b‖₁ adds up |aᵢ − bᵢ| over every element. Compared with L2/MSE it punishes big errors less harshly, so it's more robust to outliers. V-JEPA uses L1 between predicted and target representations. Averaged over elements it's called Mean Absolute Error.",
+    formula: "‖ŷ − y‖₁ = Σᵢ |ŷᵢ − yᵢ|",
+    where: [
+      ["ŷ", "prediction vector"],
+      ["y", "target vector"],
+      ["ŷᵢ, yᵢ", "their i-th elements"],
+      ["‖ŷ − y‖₁", "L1 norm of the difference"],
+      ["|ŷᵢ − yᵢ|", "absolute value of one element's error (drop the minus sign)"],
+    ],
+    js: `const l1 = (pred, target) => pred.reduce((s, p, i) => s + Math.abs(p - target[i]), 0);`,
+    related: ["l1-norm", "mean-absolute-error", "loss-function", "v-jepa"],
+  },
+  {
+    id: "representation-collapse",
+    term: "Representation Collapse",
+    aliases: ["collapse", "rep collapse", "dimensional collapse", "trivial solution"],
+    tags: ["representation", "training"],
+    short: "The encoder maps every input to (nearly) the same vector, making the loss tiny while learning nothing.",
+    definition:
+      "The shortcut any joint-embedding method has to block. If E(x) outputs the same constant c for every input, the predictor just outputs c and the loss is zero. Contrastive methods prevent it with negatives (push different inputs apart). JEPA/BYOL-style methods use asymmetry instead: a stop-gradient on the target plus a slow EMA target encoder, so the target can't drift to meet the prediction. Dimensional collapse is the partial version, where embeddings use only a few of their dimensions. Check for it by measuring embedding variance across a batch.",
+    formula: "E_θ(x) ≈ c  ∀x",
+    where: [
+      ["E_θ", "the encoder"],
+      ["x", "any input"],
+      ["c", "one constant vector the encoder outputs no matter what"],
+    ],
+    js: `// Collapse alarm: per-dimension std of embeddings across a batch ≈ 0
+const std = dim => Math.sqrt(variance(batch.map(e => e[dim])));
+const collapsed = range(0, d).every(k => std(k) < 1e-4);`,
+    related: ["stop-gradient", "target-encoder", "contrastive-learning", "non-contrastive-learning", "mode-collapse"],
+  },
 ];
