@@ -100,9 +100,11 @@ findSymbols("∇")[0].meaning;              // "Gradient. ∇_θ L = ..."
 
 ## What's covered
 
-About **1,320 terms** across 24 subjects, plus 90 notation symbols.
+About **1,350 terms** across 24 subjects, plus 100 notation symbols.
 
-- **Curated entries** (`data/ai.js`, `data/math.js`, ~140 terms): the concepts papers use most (transformer, attention, softmax, gradient descent, KL divergence, LoRA, RLHF…). Each has a full explanation, the formula, and a JS snippet.
+- **Curated entries** (`data/ai.js`, `data/math.js`, ~180 terms): the concepts papers use most (transformer, attention, softmax, gradient descent, KL divergence, LoRA, RLHF…). Each has a full explanation, the formula, and a JS snippet.
+- **Evals & agent verification**: evals, graders, rubrics, LLM-as-a-judge, blind evaluation, pass@k, capability vs. regression evals, plus the vocabulary Lauren Tan uses for trustworthy coding agents in [pstack](https://github.com/cursor/plugins/tree/main/harness/pstack): eval playbook, arena, verification skills, prove it works, hillclimbing, decision logs, the agent trust curve.
+- **V-JEPA**: every piece of `minimize_{θ,φ,Δ_y} ‖P_φ(Δ_y, E_θ(x)) − sg(E_θ̄(y))‖₁`, including context/target encoders, EMA weights θ̄, stop-gradient `sg`, mask tokens, tubelets, L1 loss and representation collapse.
 - **Glossary** (`data/glossary.csv`, 1,311 rows): one-sentence definitions, many with a short example, across machine learning, deep learning, NLP & LLMs, RL, AI agents, safety and ethics, MLOps, and math from calculus and statistics to graph theory, number theory and topology.
 - **Notation** (`data/symbols.js`): Greek letters and their usual meanings, ∇ ∂ Σ 𝔼 ~ ‖x‖ ⊙ and others, plus paper conventions like x⁽ⁱ⁾ vs xᵢ, all with JS equivalents.
 

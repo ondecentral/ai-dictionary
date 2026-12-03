@@ -4,6 +4,7 @@ import { normalize, singulars } from "./search.js";
 // Aliases that are useful for lookups but are everyday words in prose,
 // so they'd flood scan results with false positives.
 const SCAN_IGNORE = new Set([
+  "eval", "evaluation", "evaluations", "skill", "skills", "playbook", "arena", "collapse", "detach",
   "agent", "agents", "average", "batch", "beam", "benchmark", "bits", "compute", "decode", "dense",
   "derivative", "distance", "distribution", "encoder", "decoder", "environment", "evidence", "given",
   "grounding", "identity", "independence", "independent", "information", "inference", "instruction",
